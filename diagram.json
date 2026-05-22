@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "author": "Antigravity",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-dht22", "id": "dht1", "top": 50, "left": 250, "attrs": {} },
+    { "type": "wokwi-ds18b20", "id": "ds1", "top": 150, "left": 250, "attrs": {} },
+    { "type": "wokwi-potentiometer", "id": "pot1", "top": 250, "left": 250, "attrs": {} },
+    { "type": "wokwi-relay-module", "id": "relay1", "top": 0, "left": 250, "attrs": {} },
+    { "type": "wokwi-lcd1602", "id": "lcd1", "top": -150, "left": 0, "attrs": { "pins": "i2c" } },
+    { "type": "wokwi-resistor", "id": "r1", "top": 120, "left": 250, "attrs": { "value": "4700" } }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+    [ "esp:3V3", "dht1:VCC", "red", [] ],
+    [ "esp:GND", "dht1:GND", "black", [] ],
+    [ "esp:4", "dht1:SDA", "green", [] ],
+    
+    [ "esp:3V3", "ds1:VCC", "red", [] ],
+    [ "esp:GND", "ds1:GND", "black", [] ],
+    [ "esp:5", "ds1:DQ", "blue", [] ],
+    [ "esp:3V3", "r1:1", "red", [] ],
+    [ "r1:2", "ds1:DQ", "green", [] ],
+    
+    [ "esp:3V3", "pot1:VCC", "red", [] ],
+    [ "esp:GND", "pot1:GND", "black", [] ],
+    [ "esp:34", "pot1:SIG", "yellow", [] ],
+    
+    [ "esp:5V", "relay1:VCC", "red", [] ],
+    [ "esp:GND", "relay1:GND", "black", [] ],
+    [ "esp:18", "relay1:IN", "orange", [] ],
+    
+    [ "esp:5V", "lcd1:VCC", "red", [] ],
+    [ "esp:GND", "lcd1:GND", "black", [] ],
+    [ "esp:21", "lcd1:SDA", "purple", [] ],
+    [ "esp:22", "lcd1:SCL", "cyan", [] ]
+  ],
+  "dependencies": {}
+}
