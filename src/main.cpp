@@ -3,8 +3,6 @@
 #include <NTPClient.h>
 #include <WiFiUdp.h>
 #include <DHT.h>
-#include <OneWire.h>
-#include <DallasTemperature.h>
 #include <LiquidCrystal_I2C.h>
 
 // Provide the token generation process info.
@@ -13,15 +11,15 @@
 #include "addons/RTDBHelper.h"
 
 // ------------------------------------------------------------------
-// WOKWI WIFI CONFIGURATION
+// WIFI CONFIGURATION
 // ------------------------------------------------------------------
-#define WIFI_SSID "Wokwi-GUEST"
+#define WIFI_SSID     "Wokwi-GUEST"
 #define WIFI_PASSWORD ""
 
 // ------------------------------------------------------------------
-// FIREBASE CONFIGURATION - PASTE YOUR KEYS HERE!
+// FIREBASE CONFIGURATION
 // ------------------------------------------------------------------
-#define API_KEY "AIzaSyBXrIKZFpPov5XCQ1ONltQJgbAweip9Sw8"
+#define API_KEY      "AIzaSyBXrIKZFpPov5XCQ1ONltQJgbAweip9Sw8"
 #define DATABASE_URL "https://plant-monitor-system-default-rtdb.asia-southeast1.firebasedatabase.app"
 
 FirebaseData fbdo;
@@ -29,191 +27,243 @@ FirebaseAuth auth;
 FirebaseConfig config;
 
 // ------------------------------------------------------------------
-// PIN DEFINITIONS
+// PIN DEFINITIONS  (matched to physical circuit diagram)
 // ------------------------------------------------------------------
-#define DHTPIN 4
-#define DHTTYPE DHT22
+
+// DHT11 — GPIO 4  (4.7kΩ pull-up to 3.3V on DATA line)
+#define DHTPIN  4
+#define DHTTYPE DHT11
 DHT dht(DHTPIN, DHTTYPE);
 
-#define ONE_WIRE_BUS 5
-OneWire oneWire(ONE_WIRE_BUS);
-DallasTemperature sensors(&oneWire);
-
+// Capacitive Soil Moisture Sensor v1.2 — GPIO 34 (analog, input-only)
+// Output: HIGH (~4095) = DRY, LOW (~1500) = WET  → inverted map
 #define MOISTURE_PIN 34
-#define RELAY_PIN 18
+const int MOISTURE_DRY  = 4095;  // calibrate in open air
+const int MOISTURE_WET  = 1500;  // calibrate submerged in water
 
+// HW-477 v0.2 Rain Sensor — GPIO 35 (digital, input-only)
+// DO: LOW when rain detected (module pulls down)
+#define RAIN_PIN 35
+
+// 5V Relay Module — GPIO 26 (HIGH = relay energized = valve OPEN)
+#define RELAY_PIN 26
+
+// LCD 16x2 with I2C module — I2C address 0x27 (try 0x3F if no display)
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
 // ------------------------------------------------------------------
-// NTP TIME CLIENT (Timezone offset set to +5:30)
+// NTP TIME CLIENT  (UTC +5:30 → IST)
 // ------------------------------------------------------------------
 WiFiUDP ntpUDP;
-const long utcOffsetInSeconds = 19800; // 5.5 hours * 3600 seconds
+const long utcOffsetInSeconds = 19800; // 5.5 * 3600
 NTPClient timeClient(ntpUDP, "pool.ntp.org", utcOffsetInSeconds, 60000);
 
+// ------------------------------------------------------------------
+// TIMING
+// ------------------------------------------------------------------
 unsigned long sendDataPrevMillis = 0;
-const long updateInterval = 5000; // Update every 5 seconds
+const long updateInterval = 5000; // ms
 
 // ------------------------------------------------------------------
 // STATE VARIABLES
 // ------------------------------------------------------------------
-bool manualValveOn = false;
-int expectedMoisture = 50;
+bool manualValveOn    = false;
+int  expectedMoisture = 50;   // %
 
-int scheduleStartHour = 8;
-int scheduleStartMin = 0;
-int scheduleEndHour = 8;
-int scheduleEndMin = 15;
-bool scheduleActive = false;
+int  scheduleStartHour = 8;
+int  scheduleStartMin  = 0;
+int  scheduleEndHour   = 8;
+int  scheduleEndMin    = 15;
+bool scheduleActive    = false;
 
-void updateLCD(int moisture, float temp, bool valveOn) {
+// ------------------------------------------------------------------
+// LCD UPDATE
+// ------------------------------------------------------------------
+void updateLCD(int moisture, float temp, float humidity, bool valveOn, bool raining) {
+  // Row 0: M:xx% T:xx.xC
   lcd.setCursor(0, 0);
   lcd.print("M:");
   lcd.print(moisture);
   lcd.print("% T:");
   lcd.print(temp, 1);
   lcd.print("C   ");
-  
+
+  // Row 1: Valve: OPEN  R:YES
   lcd.setCursor(0, 1);
-  lcd.print("Valve: ");
-  lcd.print(valveOn ? "OPEN  " : "CLOSED");
+  lcd.print("V:");
+  lcd.print(valveOn ? "OPEN " : "SHUT ");
+  lcd.print("R:");
+  lcd.print(raining ? "YES" : "NO ");
 }
 
+// ------------------------------------------------------------------
+// SETUP
+// ------------------------------------------------------------------
 void setup() {
   Serial.begin(115200);
-  
-  // Initialize Relay
+
+  // Relay — default OFF (valve closed)
   pinMode(RELAY_PIN, OUTPUT);
   digitalWrite(RELAY_PIN, LOW);
-  
-  // Initialize LCD
+
+  // Rain sensor digital input (no internal pull-up, HW-477 has onboard)
+  pinMode(RAIN_PIN, INPUT);
+
+  // LCD init
   lcd.init();
   lcd.backlight();
   lcd.setCursor(0, 0);
   lcd.print("Connecting WiFi");
 
-  // Connect WiFi
+  // Connect to WiFi
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  Serial.print("Connecting to WiFi");
   while (WiFi.status() != WL_CONNECTED) {
     delay(300);
     Serial.print(".");
   }
-  Serial.println();
-  Serial.println("Connected to WiFi!");
-  
+  Serial.println("\nWiFi Connected! IP: " + WiFi.localIP().toString());
+
   lcd.clear();
   lcd.setCursor(0, 0);
   lcd.print("WiFi Connected");
 
-  // Start NTP
+  // NTP
   timeClient.begin();
 
-  // Configure Firebase
+  // Firebase
   Serial.printf("Firebase Client v%s\n\n", FIREBASE_CLIENT_VERSION);
-  config.api_key = API_KEY;
+  config.api_key      = API_KEY;
   config.database_url = DATABASE_URL;
-  config.token_status_callback = tokenStatusCallback; // see addons/TokenHelper.h
-  
-  // Anonymous sign in
+  config.token_status_callback = tokenStatusCallback;
+
   if (Firebase.signUp(&config, &auth, "", "")) {
-    Serial.println("Firebase Auth Successful");
+    Serial.println("Firebase Auth OK");
     lcd.setCursor(0, 1);
-    lcd.print("DB Connected! ");
+    lcd.print("DB Connected!   ");
   } else {
     Serial.printf("Firebase Auth Error: %s\n", config.signer.signupError.message.c_str());
     lcd.setCursor(0, 1);
-    lcd.print("DB Error!     ");
+    lcd.print("DB Error!       ");
   }
 
   Firebase.begin(&config, &auth);
   Firebase.reconnectWiFi(true);
 
-  // Initialize Sensors
+  // DHT11
   dht.begin();
-  sensors.begin();
-  
+
   delay(2000);
   lcd.clear();
 }
 
+// ------------------------------------------------------------------
+// LOOP
+// ------------------------------------------------------------------
 void loop() {
   timeClient.update();
-  
-  if (Firebase.ready() && (millis() - sendDataPrevMillis > updateInterval || sendDataPrevMillis == 0)) {
-    sendDataPrevMillis = millis();
-    
-    // --- 1. READ SENSORS ---
-    float t = dht.readTemperature();
-    float h = dht.readHumidity();
-    
-    sensors.requestTemperatures(); 
-    float soilTemp = sensors.getTempCByIndex(0);
-    
-    // Read potentiometer to simulate moisture (0-4095 mapped to 0-100%)
-    int rawMoisture = analogRead(MOISTURE_PIN);
-    int moisturePercent = map(rawMoisture, 0, 4095, 0, 100);
-    
-    // Fallback if DHT fails
-    if (isnan(t)) t = 0;
-    if (isnan(h)) h = 0;
-    
-    // --- 2. PUSH SENSOR DATA TO FIREBASE ---
-    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/temperature_ambient", t);
-    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/humidity", h);
-    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/temperature_soil", soilTemp);
-    Firebase.RTDB.setInt(&fbdo, "plant_monitor/sensors/moisture_percent", moisturePercent);
-    
-    // --- 3. FETCH CONTROLS & SCHEDULE ---
-    if (Firebase.RTDB.getBool(&fbdo, "plant_monitor/controls/manual_valve_on")) manualValveOn = fbdo.boolData();
-    if (Firebase.RTDB.getInt(&fbdo, "plant_monitor/controls/expected_moisture_percent")) expectedMoisture = fbdo.intData();
-    
-    if (Firebase.RTDB.getInt(&fbdo, "plant_monitor/schedule/watering_hour")) scheduleStartHour = fbdo.intData();
-    if (Firebase.RTDB.getInt(&fbdo, "plant_monitor/schedule/watering_minute")) scheduleStartMin = fbdo.intData();
-    if (Firebase.RTDB.getInt(&fbdo, "plant_monitor/schedule/end_hour")) scheduleEndHour = fbdo.intData();
-    if (Firebase.RTDB.getInt(&fbdo, "plant_monitor/schedule/end_minute")) scheduleEndMin = fbdo.intData();
-    if (Firebase.RTDB.getBool(&fbdo, "plant_monitor/schedule/is_active")) scheduleActive = fbdo.boolData();
 
-    // --- 4. EVALUATE VALVE LOGIC ---
+  if (Firebase.ready() &&
+      (millis() - sendDataPrevMillis > updateInterval || sendDataPrevMillis == 0)) {
+    sendDataPrevMillis = millis();
+
+    // ── 1. READ SENSORS ─────────────────────────────────────────────
+    float temperature = dht.readTemperature();
+    float humidity    = dht.readHumidity();
+
+    // Capacitive sensor: HIGH = dry → invert to get moisture %
+    int rawMoisture     = analogRead(MOISTURE_PIN);
+    int moisturePercent = map(rawMoisture, MOISTURE_DRY, MOISTURE_WET, 0, 100);
+    moisturePercent     = constrain(moisturePercent, 0, 100);
+
+    // Rain sensor: LOW when rain detected (active-low digital output)
+    bool isRaining = (digitalRead(RAIN_PIN) == LOW);
+
+    // Guard NaN
+    if (isnan(temperature)) temperature = 0.0f;
+    if (isnan(humidity))    humidity    = 0.0f;
+
+    // ── 2. PUSH SENSOR DATA TO FIREBASE ─────────────────────────────
+    Firebase.RTDB.setFloat(&fbdo,  "plant_monitor/sensors/temperature",    temperature);
+    Firebase.RTDB.setFloat(&fbdo,  "plant_monitor/sensors/humidity",       humidity);
+    Firebase.RTDB.setInt(&fbdo,    "plant_monitor/sensors/moisture_percent", moisturePercent);
+    Firebase.RTDB.setBool(&fbdo,   "plant_monitor/sensors/is_raining",     isRaining);
+    Firebase.RTDB.setInt(&fbdo,    "plant_monitor/sensors/moisture_raw",   rawMoisture);
+
+    // ── 3. FETCH CONTROLS & SCHEDULE FROM FIREBASE ──────────────────
+    if (Firebase.RTDB.getBool(&fbdo, "plant_monitor/controls/manual_valve_on"))
+      manualValveOn = fbdo.boolData();
+    if (Firebase.RTDB.getInt(&fbdo, "plant_monitor/controls/expected_moisture_percent"))
+      expectedMoisture = fbdo.intData();
+
+    if (Firebase.RTDB.getInt(&fbdo,  "plant_monitor/schedule/watering_hour"))
+      scheduleStartHour = fbdo.intData();
+    if (Firebase.RTDB.getInt(&fbdo,  "plant_monitor/schedule/watering_minute"))
+      scheduleStartMin = fbdo.intData();
+    if (Firebase.RTDB.getInt(&fbdo,  "plant_monitor/schedule/end_hour"))
+      scheduleEndHour = fbdo.intData();
+    if (Firebase.RTDB.getInt(&fbdo,  "plant_monitor/schedule/end_minute"))
+      scheduleEndMin = fbdo.intData();
+    if (Firebase.RTDB.getBool(&fbdo, "plant_monitor/schedule/is_active"))
+      scheduleActive = fbdo.boolData();
+
+    // ── 4. VALVE LOGIC ───────────────────────────────────────────────
     bool valveShouldBeOpen = false;
-    
+    String logMsg = "";
+
     if (manualValveOn) {
       valveShouldBeOpen = true;
+      logMsg = "Manual ON";
+
+    } else if (isRaining) {
+      // Override: never water if it's raining
+      valveShouldBeOpen = false;
+      logMsg = "Rain detected – watering suppressed";
+      Firebase.RTDB.setString(&fbdo, "plant_monitor/notifications/skip_message",
+                              "Watering skipped: rain detected");
+
     } else if (scheduleActive) {
       int currentHour = timeClient.getHours();
-      int currentMin = timeClient.getMinutes();
-      
-      int currentTotalMins = currentHour * 60 + currentMin;
-      int startTotalMins = scheduleStartHour * 60 + scheduleStartMin;
-      int endTotalMins = scheduleEndHour * 60 + scheduleEndMin;
-      
-      // If current time is within the configured Time Slot
-      if (currentTotalMins >= startTotalMins && currentTotalMins <= endTotalMins) {
+      int currentMin  = timeClient.getMinutes();
+      int nowMins     = currentHour * 60 + currentMin;
+      int startMins   = scheduleStartHour * 60 + scheduleStartMin;
+      int endMins     = scheduleEndHour   * 60 + scheduleEndMin;
+
+      if (nowMins >= startMins && nowMins <= endMins) {
         if (moisturePercent < expectedMoisture) {
-          valveShouldBeOpen = true; // Needs water!
+          valveShouldBeOpen = true;
+          logMsg = "Scheduled watering";
         } else {
-          // Send skip notification to DB
-          String msg = "Skip watering because of good soil condition";
-          Firebase.RTDB.setString(&fbdo, "plant_monitor/notifications/skip_message", msg);
           valveShouldBeOpen = false;
+          logMsg = "Scheduled window – skipped (soil OK)";
+          Firebase.RTDB.setString(&fbdo, "plant_monitor/notifications/skip_message",
+                                  "Watering skipped: soil moisture sufficient");
         }
-      }
-    } else {
-      // If there are no active time slots, automatically water based on moisture
-      if (moisturePercent < expectedMoisture) {
-        valveShouldBeOpen = true;
       } else {
-        valveShouldBeOpen = false;
+        logMsg = "Outside schedule window";
       }
+
+    } else {
+      // Auto mode: water whenever moisture drops below threshold
+      valveShouldBeOpen = (moisturePercent < expectedMoisture);
+      logMsg = valveShouldBeOpen ? "Auto watering" : "Auto – soil OK";
     }
-    
-    // --- 5. ACTIVATE HARDWARE ---
+
+    // ── 5. ACTUATE RELAY & UPDATE DISPLAY ───────────────────────────
     digitalWrite(RELAY_PIN, valveShouldBeOpen ? HIGH : LOW);
-    updateLCD(moisturePercent, t, valveShouldBeOpen);
-    
-    // Print to Serial Monitor
-    Serial.printf("Time: %02d:%02d | T: %.1fC, H: %.1f%%, SoilT: %.1fC, Moist: %d%% | Valve: %s\n", 
-                  timeClient.getHours(), timeClient.getMinutes(), 
-                  t, h, soilTemp, moisturePercent, 
-                  valveShouldBeOpen ? "ON" : "OFF");
+    Firebase.RTDB.setBool(&fbdo, "plant_monitor/controls/valve_state", valveShouldBeOpen);
+
+    updateLCD(moisturePercent, temperature, humidity, valveShouldBeOpen, isRaining);
+
+    // ── 6. SERIAL DEBUG ─────────────────────────────────────────────
+    Serial.printf(
+      "[%02d:%02d] T:%.1f°C H:%.1f%% | Moist:%d%%(raw:%d) Rain:%s | Valve:%s | %s\n",
+      timeClient.getHours(), timeClient.getMinutes(),
+      temperature, humidity,
+      moisturePercent, rawMoisture,
+      isRaining ? "YES" : "NO",
+      valveShouldBeOpen ? "OPEN" : "CLOSED",
+      logMsg.c_str()
+    );
   }
 }

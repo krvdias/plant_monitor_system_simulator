@@ -1,46 +1,121 @@
-# Plant Management System - ESP32 Firmware
+# Plant Management System — ESP32 Firmware
 
-This repository contains the ESP32 firmware for the Plant Management System. The project is built using PlatformIO and the Arduino framework, and is currently configured to be run and simulated in Wokwi.
+This repository contains the ESP32 firmware for the Plant Management System, built with **PlatformIO** and the **Arduino framework**. The circuit is designed for physical deployment and can also be partially simulated in the Wokwi Simulator extension.
+
+---
+
+## Hardware
+
+| Component | Details |
+|-----------|---------|
+| **Microcontroller** | ESP32 DevKit (XX5R69) |
+| **Temperature & Humidity** | DHT11 Sensor |
+| **Soil Moisture** | Capacitive Soil Moisture Sensor v1.2 |
+| **Rain Detection** | HW-477 v0.2 Rain Sensor Module |
+| **Display** | 16×2 LCD with I2C Interface Module (addr: 0x27) |
+| **Valve Control** | 5V 1-Channel Relay Module (Optocoupler) |
+| **Water Valve** | 12V DC Solenoid Water Valve (Normally Closed) |
+| **Power** | 12V DC Adapter → LM2596 Buck Converter → 5V |
+| **Passives** | 4.7kΩ pull-up (DHT11), 1N4007 flyback diode (solenoid), 470µF cap (12V rail) |
+
+---
+
+## GPIO Pin Map
+
+| GPIO | Role | Connected To |
+|------|------|-------------|
+| **4** | Digital I/O | DHT11 DATA (+ 4.7kΩ pull-up to 3.3V) |
+| **21** | I2C SDA | LCD I2C Module — SDA |
+| **22** | I2C SCL | LCD I2C Module — SCL |
+| **26** | Digital Output | Relay Module — IN |
+| **34** | Analog Input (input-only) | Soil Moisture Sensor — AOUT |
+| **35** | Digital Input (input-only) | HW-477 Rain Sensor — DO |
+
+> **Relay wiring:** COM → 12V+, NO → Solenoid (+), Solenoid (−) → GND.  
+> **Flyback diode:** 1N4007 across solenoid coil, cathode (stripe) to (+).
+
+---
 
 ## Key Features
 
-- **WiFi Connectivity**: Automatically connects to the local network to enable IoT functionality.
-- **Firebase Integration**: Pushes real-time sensor data and fetches control/scheduling commands using the Firebase Realtime Database.
-- **Time Synchronization**: Uses an NTP Client (set to UTC+5:30) to retrieve accurate time for scheduled watering tasks.
-- **Sensor Data Collection**:
-  - **Ambient Temperature & Humidity**: Measured using a DHT22 sensor.
-  - **Soil Temperature**: Measured using a DS18B20 1-Wire sensor.
-  - **Soil Moisture**: Read via an analog pin (simulated via potentiometer, mapped to 0-100%).
-- **Smart Valve Control System**:
-  - **Manual Override**: The valve can be turned on or off remotely through Firebase.
-  - **Scheduled Watering**: Automatically evaluates a time slot (start and end times) retrieved from Firebase. During the schedule, it checks if the soil moisture is below the target threshold. If the soil condition is already optimal, it skips watering and logs a skip notification to Firebase.
-  - **Automatic Fallback**: If no schedule is active, the system will automatically water the plant whenever the moisture drops below the expected threshold.
-- **Local LCD Display**: Shows real-time metrics including soil moisture, ambient temperature, and the current state of the water valve on a 16x2 I2C LCD.
+- **WiFi Connectivity** — connects to local network for IoT operation.
+- **Firebase Realtime Database** — pushes live sensor readings and receives remote control commands.
+- **NTP Time Sync** — UTC+5:30 (IST) for scheduled watering accuracy.
+- **Sensor Reading**
+  - Ambient temperature & humidity via DHT11
+  - Soil moisture % via Capacitive Sensor (analog, inverted: high raw = dry)
+  - Rain detection via HW-477 digital output (LOW = rain)
+- **Smart Valve Logic** (priority order):
+  1. **Manual override** — Firebase `controls/manual_valve_on`
+  2. **Rain suppression** — valve locked closed if rain detected
+  3. **Scheduled watering** — time-window + moisture threshold check
+  4. **Auto fallback** — waters whenever moisture < target threshold
+- **LCD Display** — row 0: moisture % + temperature; row 1: valve state + rain status
+- **Skip notifications** — writes reason to Firebase when watering is suppressed
 
-## Hardware Pinout Configuration
+---
 
-- **DHT22 Data**: GPIO 4
-- **DS18B20 One-Wire Bus**: GPIO 5
-- **Soil Moisture Sensor**: GPIO 34 (Analog)
-- **Relay Module (Valve)**: GPIO 18
-- **I2C LCD**: Default ESP32 I2C pins (SDA: 21, SCL: 22)
+## Firebase Data Structure
+
+```
+plant_monitor/
+├── sensors/
+│   ├── temperature          (float, °C)
+│   ├── humidity             (float, %)
+│   ├── moisture_percent     (int, 0–100)
+│   ├── moisture_raw         (int, 0–4095)
+│   └── is_raining           (bool)
+├── controls/
+│   ├── manual_valve_on      (bool)
+│   ├── expected_moisture_percent (int)
+│   └── valve_state          (bool, read-only — written by ESP32)
+├── schedule/
+│   ├── is_active            (bool)
+│   ├── watering_hour        (int)
+│   ├── watering_minute      (int)
+│   ├── end_hour             (int)
+│   └── end_minute           (int)
+└── notifications/
+    └── skip_message         (string)
+```
+
+---
 
 ## Software Dependencies
 
-The project uses the following libraries (managed via `platformio.ini`):
-- `mobizt/Firebase Arduino Client Library for ESP8266 and ESP32`
-- `adafruit/DHT sensor library`
-- `adafruit/Adafruit Unified Sensor`
-- `paulstoffregen/OneWire`
-- `milesburton/DallasTemperature`
-- `marcoschwartz/LiquidCrystal_I2C`
-- `arduino-libraries/NTPClient`
+Managed via `platformio.ini`:
+
+| Library | Purpose |
+|---------|---------|
+| `mobizt/Firebase Arduino Client Library` | Firebase RTDB read/write |
+| `adafruit/DHT sensor library` | DHT11 driver |
+| `adafruit/Adafruit Unified Sensor` | DHT dependency |
+| `marcoschwartz/LiquidCrystal_I2C` | I2C LCD driver |
+| `arduino-libraries/NTPClient` | NTP time sync |
+
+---
+
+## Soil Moisture Calibration
+
+The capacitive sensor output is **inverted** (higher ADC = drier soil):
+
+```cpp
+const int MOISTURE_DRY = 4095;  // sensor in open air
+const int MOISTURE_WET = 1500;  // sensor submerged in water
+```
+
+Adjust these constants in `main.cpp` after measuring your specific sensor in air and in wet soil.
+
+---
 
 ## Getting Started
 
-1. **Open the Project**: Open the `esp32_firmware` folder in Visual Studio Code with the PlatformIO extension installed.
-2. **Update Configuration**: 
-   - Open `src/main.cpp`.
-   - Ensure the WiFi credentials (`WIFI_SSID` and `WIFI_PASSWORD`) are correct for your environment (currently configured for Wokwi simulation).
-   - Verify the `API_KEY` and `DATABASE_URL` match your Firebase project setup.
-3. **Build & Upload**: Use PlatformIO to compile and upload the firmware to your ESP32 board, or run the project directly using the Wokwi Simulator extension.
+1. **Open the project** in VS Code with the PlatformIO extension installed.
+2. **Update credentials** in `src/main.cpp`:
+   - `WIFI_SSID` / `WIFI_PASSWORD`
+   - `API_KEY` / `DATABASE_URL` (from your Firebase project settings)
+3. **Build & Upload** via PlatformIO (`pio run --target upload`) or use the Wokwi Simulator for testing.
+4. **See wiring** in [`circuit_wiring_guide.md`](circuit_wiring_guide.md) for full connection details.
+
+> **Wokwi note:** HW-477, LM2596, solenoid valve, and 1N4007 are not available in Wokwi.  
+> The `diagram.json` substitutes closest available components for simulation only.

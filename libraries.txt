@@ -1,7 +1,5 @@
 Firebase Arduino Client Library for ESP8266 and ESP32
 DHT sensor library
 Adafruit Unified Sensor
-OneWire
-DallasTemperature
 LiquidCrystal I2C
 NTPClient

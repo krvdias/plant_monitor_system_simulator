@@ -1,41 +1,107 @@
 {
   "version": 1,
-  "author": "Antigravity",
+  "author": "Vishan Dias",
   "editor": "wokwi",
   "parts": [
-    { "type": "board-esp32-devkit-c-v4", "id": "esp", "top": 0, "left": 0, "attrs": {} },
-    { "type": "wokwi-dht22", "id": "dht1", "top": 50, "left": 250, "attrs": {} },
-    { "type": "wokwi-ds18b20", "id": "ds1", "top": 150, "left": 250, "attrs": {} },
-    { "type": "wokwi-potentiometer", "id": "pot1", "top": 250, "left": 250, "attrs": {} },
-    { "type": "wokwi-relay-module", "id": "relay1", "top": 0, "left": 250, "attrs": {} },
-    { "type": "wokwi-lcd1602", "id": "lcd1", "top": -150, "left": 0, "attrs": { "pins": "i2c" } },
-    { "type": "wokwi-resistor", "id": "r1", "top": 120, "left": 250, "attrs": { "value": "4700" } }
+    {
+      "type": "board-esp32-devkit-c-v4",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-breadboard-half",
+      "id": "bb1",
+      "top": 350,
+      "left": -200,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-lcd1602",
+      "id": "lcd1",
+      "top": -280,
+      "left": -350,
+      "attrs": { "pins": "i2c" }
+    },
+    {
+      "type": "wokwi-dht22",
+      "id": "dht1",
+      "top": -280,
+      "left": 50,
+      "attrs": { "temperature": "25", "humidity": "60" },
+      "notes": "Using DHT22 as closest Wokwi substitute for DHT11. In firmware, DHTTYPE=DHT11 is set for real hardware."
+    },
+    {
+      "type": "wokwi-potentiometer",
+      "id": "soilSensor",
+      "top": -280,
+      "left": 300,
+      "attrs": { "value": "0.6" },
+      "notes": "Simulates Capacitive Soil Moisture Sensor v1.2 analog output on GPIO34. Wiper = AOUT."
+    },
+    {
+      "type": "wokwi-slide-switch",
+      "id": "rainSensor",
+      "top": -280,
+      "left": 520,
+      "attrs": {},
+      "notes": "Simulates HW-477 Rain Sensor digital output (DO) on GPIO35. Switch closed = rain detected (pulls LOW)."
+    },
+    {
+      "type": "wokwi-relay-module",
+      "id": "relay1",
+      "top": 100,
+      "left": 450,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "r1",
+      "top": -150,
+      "left": 170,
+      "attrs": { "value": "4700" },
+      "notes": "4.7k pull-up on DHT11/DHT22 DATA line"
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "capFilter",
+      "top": 350,
+      "left": 100,
+      "attrs": { "value": "470" },
+      "notes": "Represents 470µF smoothing cap on 12V rail (not directly simulated in Wokwi)"
+    }
   ],
   "connections": [
     [ "esp:TX", "$serialMonitor:RX", "", [] ],
     [ "esp:RX", "$serialMonitor:TX", "", [] ],
-    [ "esp:3V3", "dht1:VCC", "red", [] ],
-    [ "esp:GND", "dht1:GND", "black", [] ],
-    [ "esp:4", "dht1:SDA", "green", [] ],
-    
-    [ "esp:3V3", "ds1:VCC", "red", [] ],
-    [ "esp:GND", "ds1:GND", "black", [] ],
-    [ "esp:5", "ds1:DQ", "blue", [] ],
-    [ "esp:3V3", "r1:1", "red", [] ],
-    [ "r1:2", "ds1:DQ", "green", [] ],
-    
-    [ "esp:3V3", "pot1:VCC", "red", [] ],
-    [ "esp:GND", "pot1:GND", "black", [] ],
-    [ "esp:34", "pot1:SIG", "yellow", [] ],
-    
-    [ "esp:5V", "relay1:VCC", "red", [] ],
-    [ "esp:GND", "relay1:GND", "black", [] ],
-    [ "esp:18", "relay1:IN", "orange", [] ],
-    
-    [ "esp:5V", "lcd1:VCC", "red", [] ],
-    [ "esp:GND", "lcd1:GND", "black", [] ],
-    [ "esp:21", "lcd1:SDA", "purple", [] ],
-    [ "esp:22", "lcd1:SCL", "cyan", [] ]
+
+    [ "esp:3V3", "bb1:bp.1", "red", ["v0"] ],
+    [ "esp:GND.1", "bb1:bn.1", "black", ["v0"] ],
+    [ "esp:5V", "bb1:tp.1", "red", ["v0"] ],
+    [ "esp:GND.2", "bb1:tn.1", "black", ["v0"] ],
+
+    [ "lcd1:VCC", "bb1:tp.5", "red", ["v0"] ],
+    [ "lcd1:GND", "bb1:tn.5", "black", ["v0"] ],
+    [ "esp:21", "lcd1:SDA", "blue", ["v-10", "h-10"] ],
+    [ "esp:22", "lcd1:SCL", "cyan", ["v-10", "h-10"] ],
+
+    [ "dht1:VCC", "bb1:bp.10", "red", ["v0"] ],
+    [ "dht1:GND", "bb1:bn.10", "black", ["v0"] ],
+    [ "esp:4", "dht1:SDA", "green", ["v0"] ],
+    [ "r1:1", "bb1:bp.10", "red", ["v0"] ],
+    [ "r1:2", "dht1:SDA", "green", ["v0"] ],
+
+    [ "soilSensor:VCC", "bb1:bp.20", "red", ["v0"] ],
+    [ "soilSensor:GND", "bb1:bn.20", "black", ["v0"] ],
+    [ "esp:34", "soilSensor:SIG", "yellow", ["v0"] ],
+
+    [ "rainSensor:1", "bb1:bn.30", "black", ["v0"] ],
+    [ "esp:35", "rainSensor:2", "green", ["v0"] ],
+
+    [ "relay1:VCC", "bb1:tp.35", "red", ["v0"] ],
+    [ "relay1:GND", "bb1:tn.35", "black", ["v0"] ],
+    [ "esp:26", "relay1:IN", "orange", ["v0"] ]
   ],
   "dependencies": {}
 }
