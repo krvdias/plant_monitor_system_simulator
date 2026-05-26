@@ -8,7 +8,7 @@ This repository contains the ESP32 firmware for the Plant Management System. The
 - **Firebase Integration**: Pushes real-time sensor data and fetches control/scheduling commands using the Firebase Realtime Database.
 - **Time Synchronization**: Uses an NTP Client (set to UTC+5:30) to retrieve accurate time for scheduled watering tasks.
 - **Sensor Data Collection**:
-  - **Ambient Temperature & Humidity**: Measured using a DHT22 sensor.
+  - **Ambient Temperature & Humidity**: Measured using a DHT11 sensor.
   - **Soil Temperature**: Measured using a DS18B20 1-Wire sensor.
   - **Soil Moisture**: Read via an analog pin (simulated via potentiometer, mapped to 0-100%).
 - **Smart Valve Control System**:
@@ -19,7 +19,7 @@ This repository contains the ESP32 firmware for the Plant Management System. The
 
 ## Hardware Pinout Configuration
 
-- **DHT22 Data**: GPIO 4
+- **DHT11 Data**: GPIO 4
 - **DS18B20 One-Wire Bus**: GPIO 5
 - **Soil Moisture Sensor**: GPIO 34 (Analog)
 - **Relay Module (Valve)**: GPIO 18

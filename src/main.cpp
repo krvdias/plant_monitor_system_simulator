@@ -3,8 +3,6 @@
 #include <NTPClient.h>
 #include <WiFiUdp.h>
 #include <DHT.h>
-#include <OneWire.h>
-#include <DallasTemperature.h>
 #include <LiquidCrystal_I2C.h>
 
 // Provide the token generation process info.
@@ -29,15 +27,17 @@ FirebaseAuth auth;
 FirebaseConfig config;
 
 // ------------------------------------------------------------------
-// PIN DEFINITIONS
+// PIN & SENSOR DEFINITIONS
 // ------------------------------------------------------------------
-#define DHTPIN 4
-#define DHTTYPE DHT22
-DHT dht(DHTPIN, DHTTYPE);
+#define DHT22_PIN 4
+#define DHT11_PIN 13
 
-#define ONE_WIRE_BUS 5
-OneWire oneWire(ONE_WIRE_BUS);
-DallasTemperature sensors(&oneWire);
+DHT dht22(DHT22_PIN, DHT22);
+DHT dht11(DHT11_PIN, DHT11);
+DHT* activeDht = &dht22;
+bool isDHT22Selected = true;
+
+#define RAIN_PIN 5
 
 #define MOISTURE_PIN 34
 #define RELAY_PIN 18
@@ -52,11 +52,16 @@ const long utcOffsetInSeconds = 19800; // 5.5 hours * 3600 seconds
 NTPClient timeClient(ntpUDP, "pool.ntp.org", utcOffsetInSeconds, 60000);
 
 unsigned long sendDataPrevMillis = 0;
-const long updateInterval = 5000; // Update every 5 seconds
+const long updateInterval = 500; // Update every 0.5 seconds
 
 // ------------------------------------------------------------------
 // STATE VARIABLES
 // ------------------------------------------------------------------
+float latestTemp = 0.0;
+float latestHum = 0.0;
+unsigned long lastDhtReadPrevMillis = 0;
+const unsigned long dhtReadInterval = 2000; // Read DHT sensor once every 2 seconds
+
 bool manualValveOn = false;
 int expectedMoisture = 50;
 
@@ -66,13 +71,18 @@ int scheduleEndHour = 8;
 int scheduleEndMin = 15;
 bool scheduleActive = false;
 
-void updateLCD(int moisture, float temp, bool valveOn) {
+void updateLCD(int humidity, float temp, bool isRaining, bool valveOn) {
   lcd.setCursor(0, 0);
-  lcd.print("M:");
-  lcd.print(moisture);
+  lcd.print("H:");
+  lcd.print(humidity);
   lcd.print("% T:");
   lcd.print(temp, 1);
-  lcd.print("C   ");
+  lcd.print("C");
+  if (isRaining) {
+    lcd.print(" R");
+  } else {
+    lcd.print("  ");
+  }
   
   lcd.setCursor(0, 1);
   lcd.print("Valve: ");
@@ -129,8 +139,9 @@ void setup() {
   Firebase.reconnectWiFi(true);
 
   // Initialize Sensors
-  dht.begin();
-  sensors.begin();
+  dht22.begin();
+  dht11.begin();
+  pinMode(RAIN_PIN, INPUT);
   
   delay(2000);
   lcd.clear();
@@ -143,25 +154,39 @@ void loop() {
     sendDataPrevMillis = millis();
     
     // --- 1. READ SENSORS ---
-    float t = dht.readTemperature();
-    float h = dht.readHumidity();
+    // Read DHT sensors once every 2 seconds to avoid NaN / physical sampling speed limits
+    if (millis() - lastDhtReadPrevMillis > dhtReadInterval || lastDhtReadPrevMillis == 0) {
+      lastDhtReadPrevMillis = millis();
+      float t = activeDht->readTemperature();
+      float h = activeDht->readHumidity();
+      
+      // Check if DHT22 is not available/failed, then fallback to DHT11
+      if ((isnan(t) || isnan(h)) && isDHT22Selected) {
+        Serial.println("DHT22 not available or read failed. Trying DHT11 fallback...");
+        activeDht = &dht11;
+        isDHT22Selected = false;
+        t = activeDht->readTemperature();
+        h = activeDht->readHumidity();
+      }
+      
+      if (!isnan(t)) latestTemp = t;
+      if (!isnan(h)) latestHum = h;
+    }
     
-    sensors.requestTemperatures(); 
-    float soilTemp = sensors.getTempCByIndex(0);
+    // Read fast sensors (Every 500ms)
+    // Read rain sensor (active low: LOW means rain)
+    bool isRaining = (digitalRead(RAIN_PIN) == LOW);
     
     // Read potentiometer to simulate moisture (0-4095 mapped to 0-100%)
     int rawMoisture = analogRead(MOISTURE_PIN);
     int moisturePercent = map(rawMoisture, 0, 4095, 0, 100);
     
-    // Fallback if DHT fails
-    if (isnan(t)) t = 0;
-    if (isnan(h)) h = 0;
-    
     // --- 2. PUSH SENSOR DATA TO FIREBASE ---
-    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/temperature_ambient", t);
-    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/humidity", h);
-    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/temperature_soil", soilTemp);
+    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/temperature", latestTemp);
+    Firebase.RTDB.setFloat(&fbdo, "plant_monitor/sensors/humidity", latestHum);
+    Firebase.RTDB.setBool(&fbdo, "plant_monitor/sensors/is_raining", isRaining);
     Firebase.RTDB.setInt(&fbdo, "plant_monitor/sensors/moisture_percent", moisturePercent);
+    Firebase.RTDB.setInt(&fbdo, "plant_monitor/sensors/moisture_raw", rawMoisture);
     
     // --- 3. FETCH CONTROLS & SCHEDULE ---
     if (Firebase.RTDB.getBool(&fbdo, "plant_monitor/controls/manual_valve_on")) manualValveOn = fbdo.boolData();
@@ -178,6 +203,10 @@ void loop() {
     
     if (manualValveOn) {
       valveShouldBeOpen = true;
+    } else if (isRaining) {
+      // Pause automatic watering when rain is detected
+      valveShouldBeOpen = false;
+      Firebase.RTDB.setString(&fbdo, "plant_monitor/notifications/skip_message", "Watering paused: Rain detected");
     } else if (scheduleActive) {
       int currentHour = timeClient.getHours();
       int currentMin = timeClient.getMinutes();
@@ -208,12 +237,13 @@ void loop() {
     
     // --- 5. ACTIVATE HARDWARE ---
     digitalWrite(RELAY_PIN, valveShouldBeOpen ? HIGH : LOW);
-    updateLCD(moisturePercent, t, valveShouldBeOpen);
+    Firebase.RTDB.setBool(&fbdo, "plant_monitor/controls/valve_state", valveShouldBeOpen);
+    updateLCD((int)latestHum, latestTemp, isRaining, valveShouldBeOpen);
     
     // Print to Serial Monitor
-    Serial.printf("Time: %02d:%02d | T: %.1fC, H: %.1f%%, SoilT: %.1fC, Moist: %d%% | Valve: %s\n", 
+    Serial.printf("Time: %02d:%02d | T: %.1fC, H: %.1f%%, Rain: %s, Moist: %d%% | Valve: %s\n", 
                   timeClient.getHours(), timeClient.getMinutes(), 
-                  t, h, soilTemp, moisturePercent, 
+                  latestTemp, latestHum, isRaining ? "YES" : "NO", moisturePercent, 
                   valveShouldBeOpen ? "ON" : "OFF");
   }
 }
